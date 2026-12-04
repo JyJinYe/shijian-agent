@@ -18,6 +18,7 @@ upgrade_complete=0
 old_running=0
 container_renamed=0
 rollback_container=''
+ai_dropin_changed=0
 rebind=0
 state_archive=''
 new_native_files=0
@@ -73,6 +74,11 @@ cleanup() {
         mv -f -- "$config_tmp" /etc/shijian-probe/config.json || rollback_ok=0
       else rollback_ok=0; fi
       config_tmp=''
+    fi
+    if [ "$ai_dropin_changed" = 1 ]; then
+      if [ -f "$backup/ai-home.conf" ]; then install -m 644 "$backup/ai-home.conf" /etc/systemd/system/shijian-probe.service.d/ai-home.conf || rollback_ok=0
+      else rm -f /etc/systemd/system/shijian-probe.service.d/ai-home.conf || rollback_ok=0; fi
+      systemctl daemon-reload || rollback_ok=0
     fi
     if [ "$installed" = linux-amd64 ]; then
       if [ "$old_running" = 1 ]; then systemctl start shijian-probe || rollback_ok=0; fi
@@ -131,15 +137,15 @@ case "$github_proxy" in
   *) fail '不支持的 GitHub 下载代理';;
 esac
 # BEGIN FROZEN RELEASE
-release_version='0.3.0-preview.12'
-native_sha256='ed5309269a0ca46694d29d55f5643aa92786cc10fb6b5090dd2164de1f63c92d'
+native_version='0.3.0-preview.44'
+native_sha256='0d4274e6b129b201d22847b8f8916c7d28bc5f8af47bfa2c669aed1e450ed8ef'
+docker_version='0.3.0-preview.12'
 docker_sha256='65d2bc6e5791eb9d8520fae1432ece53117b597d88e19dd5dad3dbace9b26f20'
 docker_image_id='sha256:c4e9ca927bd724179417fc7337d36288df1337af5b950f9be3c30fc3391b7d86'
 # END FROZEN RELEASE
-version=${version:-$release_version}
 case "$platform" in
-  linux-amd64) digest=${digest:-$native_sha256};;
-  docker-amd64) digest=${digest:-$docker_sha256}; image_id=${image_id:-$docker_image_id};;
+  linux-amd64) version=${version:-$native_version}; digest=${digest:-$native_sha256};;
+  docker-amd64) version=${version:-$docker_version}; digest=${digest:-$docker_sha256}; image_id=${image_id:-$docker_image_id};;
 esac
 config_from_args=0
 if [ -n "$endpoint$server_id$token$interfaces" ]; then
@@ -230,8 +236,8 @@ if [ -n "$installed" ]; then
   command -v flock >/dev/null 2>&1 || fail '覆盖升级需要 flock（util-linux），请安装后重试'
   if [ "$installed" = docker-amd64 ]; then
     mounts=$(docker inspect --format '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}' shijian-probe)
-    printf '%s\n' "$mounts" | grep -Fxq '/etc/shijian-probe/config.json -> /etc/shijian-probe/config.json' || fail '已有 Docker 容器使用不同配置挂载，请人工迁移'
-    printf '%s\n' "$mounts" | grep -Fxq '/var/lib/shijian-probe -> /var/lib/shijian-probe' || fail '已有 Docker 容器使用不同状态挂载，请人工迁移'
+    grep -Fx '/etc/shijian-probe/config.json -> /etc/shijian-probe/config.json' <<< "$mounts" >/dev/null || fail '已有 Docker 容器使用不同配置挂载，请人工迁移'
+    grep -Fx '/var/lib/shijian-probe -> /var/lib/shijian-probe' <<< "$mounts" >/dev/null || fail '已有 Docker 容器使用不同状态挂载，请人工迁移'
     [ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' shijian-probe)" = host ] && [ "$(docker inspect --format '{{.HostConfig.PidMode}}' shijian-probe)" = host ] || fail '已有 Docker 容器不是标准宿主机部署，请人工迁移'
     restart_policy=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' shijian-probe)
     case "$restart_policy" in always|unless-stopped|no) ;; *) fail '已有容器使用非标准重启策略，请人工迁移';; esac
@@ -322,10 +328,14 @@ if [ -n "$package_file" ]; then
   cp -- "$package_file" "$work/$filename"
 else
   step='从 GitHub 下载固定版本包'
+  download_filename=$filename
+  if [ "$platform" = linux-amd64 ] && [ "$version" = "$native_version" ]; then
+    download_filename="${filename%.tar.gz}-install.tar.gz"
+  fi
   printf '正在下载 Agent %s (%s)…\n' "$version" "$platform"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --connect-timeout 15 --max-time 180 --retry 2 --retry-delay 2 \
-    "${github_proxy}https://github.com/JyJinYe/shijian-agent/releases/download/agent-$version/$filename" \
+    "${github_proxy}https://github.com/JyJinYe/shijian-agent/releases/download/agent-$version/$download_filename" \
     --output "$work/$filename"
 fi
 step='校验安装包 SHA256'
@@ -426,6 +436,16 @@ ProtectControlGroups=true
 WantedBy=multi-user.target
 UNIT
   if [ -z "$installed" ]; then install -m 644 "$work/shijian-probe.service" /etc/systemd/system/shijian-probe.service; fi
+  step='配置 AI 采集家目录权限'
+  if [ -L /etc/systemd/system/shijian-probe.service.d ] || [ -L /etc/systemd/system/shijian-probe.service.d/ai-home.conf ]; then fail 'AI 服务权限配置为符号链接，请人工检查'; fi
+  mkdir -p /etc/systemd/system/shijian-probe.service.d
+  if [ -n "$backup" ] && [ -f /etc/systemd/system/shijian-probe.service.d/ai-home.conf ]; then install -m 600 /etc/systemd/system/shijian-probe.service.d/ai-home.conf "$backup/ai-home.conf"; fi
+  ai_dropin_changed=1
+  cat > /etc/systemd/system/shijian-probe.service.d/ai-home.conf <<'AI_UNIT'
+[Service]
+# AI callbacks and cursors are written only for users enabled in node settings.
+ReadWritePaths=-/root -/home
+AI_UNIT
   step='启动 systemd 服务'
   systemctl daemon-reload
   release_state_lock
