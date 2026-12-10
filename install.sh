@@ -137,8 +137,8 @@ case "$github_proxy" in
   *) fail '不支持的 GitHub 下载代理';;
 esac
 # BEGIN FROZEN RELEASE
-native_version='0.3.0-preview.44'
-native_sha256='0d4274e6b129b201d22847b8f8916c7d28bc5f8af47bfa2c669aed1e450ed8ef'
+native_version='0.3.0-preview.45'
+native_sha256='9aab208ebb3cf5bcc7e8971b7a81d3700bd35db671c6453c1e8aa503cf129876'
 docker_version='0.3.0-preview.12'
 docker_sha256='65d2bc6e5791eb9d8520fae1432ece53117b597d88e19dd5dad3dbace9b26f20'
 docker_image_id='sha256:c4e9ca927bd724179417fc7337d36288df1337af5b950f9be3c30fc3391b7d86'
@@ -256,7 +256,7 @@ else
 fi
 config_size=$(wc -c < "$work/config.json")
 [ "$config_size" -gt 0 ] && [ "$config_size" -le 65536 ] || fail '安装配置为空或超过 64 KiB'
-# Parse only the flat string configuration format emitted by the installation UI.
+# Parse the flat installation configuration and its optional low_io boolean.
 # Escaped strings, duplicate/unknown keys and malformed JSON require manual review.
 read_identity() {
   local json key value prefix
@@ -265,10 +265,16 @@ read_identity() {
   [[ "$json" =~ ^[[:space:]]*\{ ]] || return 1
   json=${json:${#BASH_REMATCH[0]}}
   local entry='^[[:space:]]*"([^"\\[:cntrl:]]+)"[[:space:]]*:[[:space:]]*"([^"\\[:cntrl:]]*)"[[:space:]]*'
+  local boolean_entry='^[[:space:]]*"(low_io)"[[:space:]]*:[[:space:]]*(true|false)[[:space:]]*'
   while :; do
-    [[ "$json" =~ $entry ]] || return 1
-    prefix=${BASH_REMATCH[0]} key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
-    case "$key" in endpoint|server_id|token|interfaces|state_file) ;; *) return 1;; esac
+    if [[ "$json" =~ $entry ]]; then
+      prefix=${BASH_REMATCH[0]} key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+      case "$key" in endpoint|server_id|token|interfaces|state_file) ;; *) return 1;; esac
+    elif [[ "$json" =~ $boolean_entry ]]; then
+      prefix=${BASH_REMATCH[0]} key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+    else
+      return 1
+    fi
     [[ ! -v 'fields[$key]' ]] || return 1
     fields[$key]=$value
     json=${json:${#prefix}}
@@ -282,6 +288,7 @@ read_identity() {
   config_state_file=${fields[state_file]}
   config_interfaces=${fields[interfaces]:-}
   config_token=${fields[token]:-}
+  config_low_io=${fields[low_io]:-}
 }
 step='检查保留配置与状态的归属'
 recover=0
@@ -291,18 +298,32 @@ for path in /var/lib/shijian-probe/* /var/lib/shijian-probe/.[!.]* /var/lib/shij
 done
 if [ -f /etc/shijian-probe/config.json ]; then
   [ "$(wc -c < /etc/shijian-probe/config.json)" -le 65536 ] || fail '保留配置过大，请人工检查，未改动原配置与状态'
-  read_identity /etc/shijian-probe/config.json || fail '无法可靠读取保留配置的节点身份；仅自动恢复标准字符串配置，请人工检查，未改动原配置与状态'
+  read_identity /etc/shijian-probe/config.json || fail '无法可靠读取保留配置的节点身份；请人工检查配置格式，未改动原配置与状态'
   old_endpoint=$config_endpoint old_server_id=$config_server_id old_state_file=$config_state_file old_interfaces=$config_interfaces
+  old_low_io=$config_low_io
   read_identity "$work/config.json" || fail '无法读取本次配置的节点身份，未改动原配置与状态'
   if [ "$old_endpoint" != "$config_endpoint" ] || [ "$old_server_id" != "$config_server_id" ]; then
     rebind=1
   fi
   [ "$old_state_file" = /var/lib/shijian-probe/state.json ] && [ "$config_state_file" = "$old_state_file" ] || fail '保留配置使用了不同的状态路径，请人工迁移，未改动原配置与状态'
   recover=1
-  if [ "$rebind" = 0 ] && [ "$interfaces_set" = 0 ] && [ -z "$config_interfaces" ]; then
-    # An omitted/empty initial interface selection keeps the local selection.
-    [[ "$old_interfaces" != *'"'* ]] || fail '原统计接口配置无效'
-    printf '{"endpoint":"%s","server_id":"%s","token":"%s","interfaces":"%s","state_file":"/var/lib/shijian-probe/state.json"}\n' "$config_endpoint" "$config_server_id" "$config_token" "$old_interfaces" > "$work/config.json"
+  if [ "$rebind" = 0 ]; then
+    config_changed=0
+    if [ "$interfaces_set" = 0 ] && [ -z "$config_interfaces" ]; then
+      config_interfaces=$old_interfaces
+      config_changed=1
+    fi
+    if [ -z "$config_low_io" ] && [ -n "$old_low_io" ]; then
+      config_low_io=$old_low_io
+      config_changed=1
+    fi
+    if [ "$config_changed" = 1 ]; then
+      {
+        printf '{"endpoint":"%s","server_id":"%s","token":"%s","interfaces":"%s","state_file":"/var/lib/shijian-probe/state.json"' "$config_endpoint" "$config_server_id" "$config_token" "$config_interfaces"
+        if [ -n "$config_low_io" ]; then printf ',"low_io":%s' "$config_low_io"; fi
+        printf '}\n'
+      } > "$work/config.json"
+    fi
   fi
 elif [ "$state_present" = 1 ]; then
   fail '检测到保留状态但缺少原 config.json，无法确认所属节点；请恢复原配置后重装，未删除状态'
@@ -523,7 +544,7 @@ cat >> /etc/shijian-probe/OPERATIONS.txt <<'OPERATIONS'
 暂停后停止采集与上报，已有补报状态保留。
 卸载默认保留 /etc/shijian-probe 和 /var/lib/shijian-probe；重新复制新版安装命令即可覆盖升级；同节点保留队列，节点或主站变化时先隔离旧状态再重新绑定。
 覆盖升级先校验新包，再停止旧服务/容器并备份程序、配置与最新状态；启动失败自动恢复原部署，不用旧状态覆盖最新队列。
-升级沿用同一部署方式，保留原生服务定义及 Docker 自动重启策略；同节点未指定 --interfaces 时保留原统计接口，重新绑定按新配置选择；配置更新为本次凭据。更换节点或主站时，新旧身份分别使用独立队列；旧配置和状态保存在输出的备份目录。跨部署方式或文件异常时会拒绝。
+升级沿用同一部署方式，保留原生服务定义及 Docker 自动重启策略；同节点沿用未显式修改的统计接口和 low_io 设置，凭据更新为本次凭据。更换节点或主站时，新旧身份分别使用独立队列；旧配置和状态保存在输出的备份目录。跨部署方式或文件异常时会拒绝。
 卸载后请在主站「令牌管理」撤销该节点凭据；本机卸载不会自动撤销主站令牌。
 再次查看本说明：cat /etc/shijian-probe/OPERATIONS.txt
 OPERATIONS
