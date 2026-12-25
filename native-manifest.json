@@ -1,10 +1,10 @@
 {
-  "version": "0.3.0-preview.45",
+  "version": "0.4.0",
   "platform": "linux-amd64",
   "protocol_version": 1,
   "state_format": 3,
-  "binary_sha256": "45cab3a073bdfe24f48cc880fa2146f405065953d7ecc4d04a32b5ae630f1ed2",
-  "filename": "shijian-probe-0.3.0-preview.45-linux-amd64-install.tar.gz",
-  "sha256": "9aab208ebb3cf5bcc7e8971b7a81d3700bd35db671c6453c1e8aa503cf129876",
-  "size_bytes": "9867538"
+  "binary_sha256": "66b0c87b0b7d3ea153f05fa74b669222c5945ce2ffe2cef67e0e44398ad441c2",
+  "filename": "shijian-probe-0.4.0-linux-amd64-install.tar.gz",
+  "sha256": "dd718d6742cf54a2e67939841d888cdcd2c306dd541b1d1c6a491eefc07d86f9",
+  "size_bytes": "9996012"
 }

@@ -137,8 +137,8 @@ case "$github_proxy" in
   *) fail '不支持的 GitHub 下载代理';;
 esac
 # BEGIN FROZEN RELEASE
-native_version='0.3.0-preview.45'
-native_sha256='9aab208ebb3cf5bcc7e8971b7a81d3700bd35db671c6453c1e8aa503cf129876'
+native_version='0.4.0'
+native_sha256='dd718d6742cf54a2e67939841d888cdcd2c306dd541b1d1c6a491eefc07d86f9'
 docker_version='0.3.0-preview.12'
 docker_sha256='65d2bc6e5791eb9d8520fae1432ece53117b597d88e19dd5dad3dbace9b26f20'
 docker_image_id='sha256:c4e9ca927bd724179417fc7337d36288df1337af5b950f9be3c30fc3391b7d86'
