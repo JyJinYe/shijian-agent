@@ -137,8 +137,8 @@ case "$github_proxy" in
   *) fail '不支持的 GitHub 下载代理';;
 esac
 # BEGIN FROZEN RELEASE
-native_version='0.4.1'
-native_sha256='fd93627e1eefc6fadce46ce913f0b09b7dc16208a35df87b903a9e04519a15be'
+native_version='0.4.2'
+native_sha256='69bd74fd05c000754ad5d8f182baf71e1bf5591e0225534fa39be1d9e641642b'
 docker_version='0.3.0-preview.12'
 docker_sha256='65d2bc6e5791eb9d8520fae1432ece53117b597d88e19dd5dad3dbace9b26f20'
 docker_image_id='sha256:c4e9ca927bd724179417fc7337d36288df1337af5b950f9be3c30fc3391b7d86'
@@ -469,6 +469,8 @@ UNIT
 ReadWritePaths=-/root -/home
 AI_UNIT
   step='启动 systemd 服务'
+  if [ ! -L /var/lib/shijian-probe/current ]; then rm -rf -- /var/lib/shijian-probe/current; fi
+  if [ ! -L /var/lib/shijian-probe/upgrade-staging ]; then rm -rf -- /var/lib/shijian-probe/upgrade-staging; fi
   systemctl daemon-reload
   release_state_lock
   if [ -n "$installed" ]; then systemctl start shijian-probe; else systemctl enable --now shijian-probe; fi
