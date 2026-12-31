@@ -137,8 +137,8 @@ case "$github_proxy" in
   *) fail '不支持的 GitHub 下载代理';;
 esac
 # BEGIN FROZEN RELEASE
-native_version='0.4.0'
-native_sha256='dd718d6742cf54a2e67939841d888cdcd2c306dd541b1d1c6a491eefc07d86f9'
+native_version='0.4.1'
+native_sha256='fd93627e1eefc6fadce46ce913f0b09b7dc16208a35df87b903a9e04519a15be'
 docker_version='0.3.0-preview.12'
 docker_sha256='65d2bc6e5791eb9d8520fae1432ece53117b597d88e19dd5dad3dbace9b26f20'
 docker_image_id='sha256:c4e9ca927bd724179417fc7337d36288df1337af5b950f9be3c30fc3391b7d86'
@@ -356,6 +356,7 @@ else
   printf '正在下载 Agent %s (%s)…\n' "$version" "$platform"
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --connect-timeout 15 --max-time 180 --retry 2 --retry-delay 2 \
+    --dump-header "$work/download.headers" \
     "${github_proxy}https://github.com/JyJinYe/shijian-agent/releases/download/agent-$version/$download_filename" \
     --output "$work/$filename"
 fi
@@ -493,6 +494,42 @@ upgrade_complete=1
 if [ "$container_renamed" = 1 ]; then
   docker rm "$rollback_container" >/dev/null || printf '新容器已启动，旧容器 %s 未能清理，可确认运行后手动删除。\n' "$rollback_container" >&2
 fi
+check_install_clock() {
+  local header_file=$1 line header='' server_epoch local_epoch diff abs_diff ntp_sync=''
+  if [ -f "$header_file" ] && command -v date >/dev/null 2>&1; then
+    while IFS= read -r line; do
+      line=${line%$'\r'}
+      case "${line,,}" in
+        date:*)
+          header=${line#*:}
+          header=${header#"${header%%[![:space:]]*}"}
+          ;;
+      esac
+    done < "$header_file"
+    if [ -n "$header" ]; then
+      server_epoch=$(date -u -d "$header" +%s 2>/dev/null || true)
+      local_epoch=$(date -u +%s 2>/dev/null || true)
+      if [[ "$server_epoch" =~ ^[0-9]+$ ]] && [[ "$local_epoch" =~ ^[0-9]+$ ]]; then
+        diff=$((local_epoch - server_epoch))
+        if [ "$diff" -gt 45 ]; then
+          printf '警告：本机系统时间比参考网络时间快约 %s 秒（超过 60 秒将被主站以 400 SAMPLE_WINDOW 拒绝上报）；请先校准 NTP 时间（如 timedatectl set-ntp true）再重启 Agent。\n' "$diff" >&2
+          return 0
+        elif [ "$diff" -lt -60 ]; then
+          abs_diff=$((-diff))
+          printf '警告：本机系统时间比参考网络时间慢约 %s 秒，可能导致主站提示时钟偏差或指标过期；请检查系统 NTP 时间同步。\n' "$abs_diff" >&2
+          return 0
+        fi
+      fi
+    fi
+  fi
+  if command -v timedatectl >/dev/null 2>&1; then
+    ntp_sync=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)
+    if [ "$ntp_sync" = no ]; then
+      printf '提示：检测到本机系统时钟未处于 NTP 同步状态（NTPSynchronized=no）；若本机时间比主站快超 60 秒，首次上报将被主站以 400 SAMPLE_WINDOW 拒绝，建议开启 NTP 同步。\n' >&2
+    fi
+  fi
+}
+check_install_clock "$work/download.headers" || true
 printf '请返回主站确认收到上报；服务启动不代表主站已经接收数据。\n'
 
 step='保存日常操作说明'
